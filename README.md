@@ -39,7 +39,7 @@ Model seçin, araç türünü, bütçeyi ve kaliteyi ayarlayın. Dönüştür d�
 | bike | PC RenderWare DFF + TXD veya MMRC | 32.000 | 28.500 ve 11.500 |
 | red75 | 235987 kırmızı G80 modunun belirli parça düzeni | 75.000 | --lod ile 35.000 ve 12.000 |
 
-Her mod ZIP okuyabilir. Tek modeli olan arşiv önerilir. Birden fazla modelde en büyük aday seçilir. Harici doku sözlüğünü modelle aynı dizine ve aynı kök adla koyun. ZIP içerisindeki kurucular çalıştırılmaz. Yalnız güvenilir ve kullanma hakkınız olan dosyaları işleyin. Bu dağıtım oyun modelleri, örnek mod arşivleri, sesler, oyun kaynakları veya hesap bilgileri içermez. GTA V YFT/YTD, şifreli arşivler ve farklı platformlara özgü RenderWare türevleri destek kapsamında değil.
+Her mod ZIP okuyabilir. Tek modeli olan arşiv önerilir. Birden fazla modelde en büyük aday seçilir. Harici doku sözlüğünü modelle aynı dizine ve aynı kök adla koyun. ZIP içerisindeki kurucular çalıştırılmaz. Yalnız güvenilir ve kullanma hakkınız olan dosyaları işleyin. Depoda dönüştürülmüş bir Red 75 örneği bulunur. Kaynak mod arşivi, sesler, oyun kodu ve hesap bilgileri dağıtıma dahil değildir. GTA V YFT/YTD, şifreli arşivler ve farklı platformlara özgü RenderWare türevleri destek kapsamında değil.
 
 ### Otomobil
 
@@ -62,6 +62,10 @@ python3 car_converter.py ~/Downloads/bike.zip ~/Models/bike-v1 --mode bike --tar
 Ön ve arka teker ayrı işlenir. Yakın ≥ orta ≥ uzak ≥ 1.500 olmalıdır. Uzak modeli kapatmak için `--far 0` kullanın. Otomatik temizliği sınırlamak için `--keep-logos` veya `--keep-plates` kullanabilirsiniz. Sonuclar.html doku inceleyicisinde bir bölge seçin. Kopyalanan maske kodunu yeni bir çıktıda tırnak içinde `--mask` ile verin. Örnek biçim `--mask "decal:0.12,0.20,0.28,0.33:263147"`. Birden çok kuralı noktalı virgülle ayırın.
 
 ### Red 75
+
+[Hazır BMW M3 G80 Red modelini inceleyin](samples/red75/README.md) · [FBX + PNG indir](https://github.com/soukennnn/car-converter/releases/download/red75-v1/Red75-FBX.zip) · [Unity paketi indir](https://github.com/soukennnn/car-converter/releases/download/red75-v1/Red75-Model.unitypackage)
+
+![Red 75](samples/red75/Preview/Genel.jpg)
 
 ```sh
 python3 car_converter.py ~/Downloads/235987-bmw-m3-g80-red.zip ~/Models/red-v1 --mode red75 --profile 4 --lod --preview
