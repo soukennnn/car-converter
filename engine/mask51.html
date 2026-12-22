@@ -1,0 +1,24 @@
+<style>button,select,input,textarea{font:inherit;padding:8px;margin:5px;background:#223847;color:white;border:1px solid #627886;border-radius:5px}textarea{width:95%}#work{display:block;width:min(780px,100%);touch-action:none;cursor:crosshair}</style>
+<h2>Ek maske</h2>
+<p>Dokuyu seç, rengi ayarla ve kapatılacak alanı sürükle. Oluşan satırı uygulamadaki Ek doku maskesi alanına yapıştırıp aynı modeli tekrar dönüştür. Çok renkli şeritlerde küçük alanlar seç.</p>
+<select id="textures"></select><input type="color" value="#263147" id="color"><button id="undo">Geri al</button><button id="copy">Kodu seç ve kopyala</button>
+<textarea readonly id="rules" placeholder="Henüz alan seçilmedi"></textarea>
+<canvas id="work"></canvas>
+<script>
+const el=id=>document.getElementById(id), canvas=el('work'),ctx=canvas.getContext('2d'),pick=el('textures'), rules=el('rules'),srcImg=new Image(),list=[];
+for(const a of document.querySelectorAll('a[href^="Textures/"]'))pick.add(new Option(a.textContent,a.getAttribute('href')));
+let start=null;
+function draw(){
+ ctx.drawImage(srcImg,0,0,canvas.width,canvas.height);
+ for(const [t,x,y,u,v,c] of list)if(t===pick.selectedOptions[0].text){ctx.fillStyle=c;ctx.fillRect(x*canvas.width,y*canvas.height,(u-x)*canvas.width,(v-y)*canvas.height)}
+ rules.value=list.map(([t,x,y,u,v,c])=>t+':'+[x,y,u,v].map(n=>n.toFixed(6)).join(',')+':'+c.slice(1)).join(';')
+}
+srcImg.onload=()=>{canvas.width=srcImg.width;canvas.height=srcImg.height;draw()};
+pick.onchange=()=>{start=null;srcImg.src=pick.value};if(pick.length)pick.onchange();
+function coord(e){const b=canvas.getBoundingClientRect();return [(e.clientX-b.left)/b.width,(e.clientY-b.top)/b.height].map(x=>Math.min(1,Math.max(0,x)))}
+canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);start=coord(e)};
+canvas.onpointermove=e=>{if(!start)return;draw();let [x,y]=coord(e);ctx.fillStyle=el('color').value;ctx.fillRect(start[0]*canvas.width,start[1]*canvas.height,(x-start[0])*canvas.width,(y-start[1])*canvas.height)};
+canvas.onpointerup=e=>{if(!start)return;let [a,b]=start,[x,y]=coord(e);start=null;if(a!==x&&b!==y)list.push([pick.selectedOptions[0].text,Math.min(a,x),Math.min(b,y),Math.max(a,x),Math.max(b,y),el('color').value]);draw()};
+canvas.onpointercancel=()=>{start=null;draw()};
+el('undo').onclick=()=>{list.pop();draw()};el('copy').onclick=()=>{rules.select();document.execCommand('copy')};
+</script>

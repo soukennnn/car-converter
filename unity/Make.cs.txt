@@ -1,0 +1,445 @@
+using System;
+using System.Linq;
+using System.IO;
+using System.Collections.Generic;
+using UnityEngine;
+using UnityEditor;
+
+using Object=UnityEngine.Object;
+public static class Make {
+ const string id="VEHICLEID", root="Assets/ConvertedVehicles/"+id, data=root+"/Model", path=root+"/Resources/Araba/"+id+".prefab";
+ static readonly Dictionary<Material,Material> mats=new();
+ static readonly Dictionary<Texture,Texture> textures=new();
+ static readonly List<string> log=new();
+ static string output=Environment.GetEnvironmentVariable("HC_OUT");
+ static void Check(bool ok,string msg){if(!ok)throw new Exception(msg);log.Add(msg);}
+ static Transform Find(Transform t,string n)=>t.GetComponentsInChildren<Transform>(true).FirstOrDefault(x=>x.name==n);
+ static Transform Point(Transform parent,string n,Vector3 position){
+  var t=new GameObject(n).transform;t.SetParent(parent,false);t.position=position;return t;
+ }
+ // Exact source identity, never the first material of a broad class.
+ static readonly Dictionary<string,Material> reference49=new();
+ static string dominant49="";
+ static bool shared49;
+ static int reused49;
+ static string Key49(Material m)=>m.name+"|"+(m.mainTexture?m.mainTexture.name:"-");
+ static void Paint49(Transform src){
+  var areas=new Dictionary<string,float>();
+  foreach(var r in src.GetComponentsInChildren<MeshRenderer>()){
+   var mesh=r.GetComponent<MeshFilter>().sharedMesh;var v=mesh.vertices;var ms=r.sharedMaterials;
+   for(int i=0;i<ms.Length&&i<mesh.subMeshCount;i++){
+    if(!ms[i]||!ms[i].name.StartsWith("boya",StringComparison.OrdinalIgnoreCase))continue;
+    var key=Key49(ms[i]);areas.TryGetValue(key,out float a);
+    var ix=mesh.GetTriangles(i);
+    for(int j=0;j<ix.Length;j+=3)a+=Vector3.Cross(v[ix[j+1]]-v[ix[j]],v[ix[j+2]]-v[ix[j]]).magnitude;
+    areas[key]=a;
+   }
+  }
+  dominant49=areas.OrderByDescending(x=>x.Value).Select(x=>x.Key).FirstOrDefault()??"";
+  log.Add("Ana boya • "+(dominant49==""?"Doku atlası":dominant49));
+ }
+ static Material Surface(Material from){
+  if(mats.TryGetValue(from,out var cached))return cached;
+  string key=from.name.ToLowerInvariant();
+  bool paint=key.StartsWith("boya"),glass=key.StartsWith("cam")||key.Contains("glass"),rim=key.Contains("rim")||key.Contains("jant");
+  string suffix=paint?"boya_duz":rim?"jant":glass?"cam":"mat_"+mats.Count;
+  bool blank=key.StartsWith("plaka_")||key.StartsWith("logo_");
+  if(LightKey(key)!=null)suffix="isik_"+LightKey(key);
+  if(blank||key=="ortak_atlas")suffix=key;
+  string sourceKey=Key49(from);
+  if(level!="" && shared49 && reference49.TryGetValue(sourceKey,out var exact)){
+   mats.Add(from,exact);reused49++;return exact;
+  }
+  if(paint && sourceKey!=dominant49)suffix="boya_ayrinti_"+mats.Count;
+  if(mats.Values.Any(m=>m.name==id+"_"+suffix))suffix+="_"+mats.Count;
+  var mat=new Material(Shader.Find("Universal Render Pipeline/Lit")){name=id+"_"+suffix};
+  if(key.StartsWith("ortak_atlas")||paint)mat.SetFloat("_Cull",0);
+  var c=from.color.gamma;c.a=from.color.a;
+  if(glass)c.a=Mathf.Clamp(c.a,.18f,.56f);
+  if(blank)c=Color.white;
+  if(!blank&&from.mainTexture){
+   if(!textures.TryGetValue(from.mainTexture,out var tex)){
+    string src=AssetDatabase.GetAssetPath(from.mainTexture);
+    string target=data+"/Textures/"+level+Path.GetFileName(src);
+    if(!File.Exists(target)&&!AssetDatabase.CopyAsset(src,target))throw new Exception("Doku "+src);
+    tex=AssetDatabase.LoadAssetAtPath<Texture2D>(target);
+    if(!tex)throw new Exception("Doku yüklenemedi "+src);
+    textures.Add(from.mainTexture,tex);
+   }
+   mat.SetTexture("_BaseMap",tex);
+  }
+  mat.SetColor("_BaseColor",c);mat.SetFloat("_Metallic",paint?.42f:rim?.55f:.04f);
+  mat.SetFloat("_Smoothness",paint||glass?.79f:rim?.54f:.32f);
+  if(key.StartsWith("boya_atlas")&&File.Exists("Assets/Input/"+(level==""?"":level+"/")+"Textures/V4_Panel_Normal.png")){
+   string nm=data+"/Textures/"+level+"V4_Panel_Normal.png";
+   if(!File.Exists(nm)){
+    Check(AssetDatabase.CopyAsset("Assets/Input/"+(level==""?"":level+"/")+"Textures/V4_Panel_Normal.png",nm),"Panel normal dokusu");
+    var ti=(TextureImporter)AssetImporter.GetAtPath(nm);
+    ti.textureType=TextureImporterType.NormalMap;ti.sRGBTexture=false;ti.SaveAndReimport();
+   }
+   var normal=AssetDatabase.LoadAssetAtPath<Texture2D>(nm);
+   Check(normal,"Normal atlası yüklendi");mat.SetTexture("_BumpMap",normal);mat.SetFloat("_BumpScale",.48f);mat.EnableKeyword("_NORMALMAP");
+   textures[normal]=normal;
+  }
+  if(glass){
+   mat.SetFloat("_Surface",1);mat.SetFloat("_ZWrite",0);mat.SetFloat("_SrcBlend",5);mat.SetFloat("_DstBlend",10);
+   mat.SetFloat("_SrcBlendAlpha",1);mat.SetFloat("_DstBlendAlpha",10);mat.SetFloat("_Cull",0);
+   mat.SetOverrideTag("RenderType","Transparent");mat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+   mat.SetShaderPassEnabled("ShadowCaster",false);mat.renderQueue=3000;
+  }else if(key.Contains("decal")||key.Contains("grid")||key.Contains("seam")){
+   mat.SetFloat("_AlphaClip",1);mat.SetFloat("_Cutoff",.42f);mat.EnableKeyword("_ALPHATEST_ON");mat.renderQueue=2450;
+  }
+  if(level=="")reference49[sourceKey]=mat;
+  AssetDatabase.CreateAsset(mat,data+"/"+mat.name+".mat");mats.Add(from,mat);return mat;
+ }
+ static string LightKey(string k){
+  if(k.Contains("leftflash")||k.Contains("rightflash")||k.Contains("blinker")||k.Contains("turn_")||k.Contains("indicator")||k.Contains("sinyal")||k.Contains("signal"))return "sinyal";
+  if(k.Contains("reverse")||k.Contains("backlight")||k.Contains("geri_"))return "geri";
+  if(k.Contains("brake")||k.StartsWith("stop"))return "stop";
+  if(k.Contains("taillight")||k.Contains("tail_light")||k.Contains("park_light")||k.Contains("running_light"))return "park";
+  if(k.Contains("headlight")||k.Contains("head_light")||k.StartsWith("far_"))return "far";
+  return null;
+ }
+ static void SplitSignals(Transform rootNode){
+  foreach(var r in rootNode.GetComponentsInChildren<MeshRenderer>()){
+   var m=r.GetComponent<MeshFilter>().sharedMesh;
+   var ms=r.sharedMaterials;
+   for(int i=0;i<ms.Length;i++){
+    if(!ms[i].name.Contains("_isik_sinyal"))continue;
+    var tri=m.GetTriangles(i);var v=m.vertices;
+    var sides=new[]{new List<int>(),new List<int>()};
+    for(int j=0;j<tri.Length;j+=3){
+     var avg=(v[tri[j]]+v[tri[j+1]]+v[tri[j+2]])/3;
+     var dst=sides[r.transform.TransformPoint(avg).x<0?0:1];
+     dst.AddRange(new[]{tri[j],tri[j+1],tri[j+2]});
+    }
+    for(int s=0;s<2;s++){
+     if(sides[s].Count==0)continue;
+     var go=Point(r.transform,"sinyal_"+(s==0?"sol":"sag"),r.transform.position).gameObject;
+     var a=new Mesh();var ids=sides[s].Distinct().ToList();a.vertices=ids.Select(j=>v[j]).ToArray();
+     if(m.uv.Length>0){var uv=m.uv;a.uv=ids.Select(j=>uv[j]).ToArray();}
+     var ns=m.normals;if(ns.Length>0)a.normals=ids.Select(j=>ns[j]).ToArray();
+     a.triangles=sides[s].Select(j=>ids.IndexOf(j)).ToArray();a.RecalculateBounds();
+     AssetDatabase.CreateAsset(a,data+"/m"+index+++".asset");
+     go.AddComponent<MeshFilter>().sharedMesh=a;go.AddComponent<MeshRenderer>().sharedMaterial=ms[i];
+    }
+    m.SetTriangles(Array.Empty<int>(),i,false);EditorUtility.SetDirty(m);
+   }
+  }
+ }
+ static void Inspect49(LOD[] lods){
+  var first=lods[0].renderers;
+  foreach(var l in lods.Skip(1)){
+   int checkedParts=0,issues=0;
+   foreach(var r in l.renderers){
+    int sep=r.name.IndexOf('_');
+    if(!r.name.StartsWith("LOD") || sep<0)continue;
+    var name=r.name.Substring(sep+1);
+    var near=first.FirstOrDefault(q=>q.name==name);if(!near)continue;
+    checkedParts++;
+    var bb=near.bounds;
+    float tol=Mathf.Max(.025f,bb.size.magnitude*.055f);
+    if((bb.center-r.bounds.center).magnitude>tol || (r.bounds.size-bb.size).magnitude>tol*2){
+      log.Add("Boyut kontrolü • "+r.name);issues++;
+    }
+    foreach(var mat in r.sharedMaterials){
+     if(!mat || !(mat.name.StartsWith(id+"_boya")||mat.name.StartsWith(id+"_cam")))continue;
+     if(!near.sharedMaterials.Contains(mat)){log.Add("Malzeme kontrolü • "+r.name+" • "+mat.name);issues++;}
+    }
+   }
+   log.Add("LOD denetimi • "+checkedParts+" eşleşen parça, "+issues+" görsel inceleme önerisi");
+  }
+ }
+ static bool sedan,compact,rally;
+ static float unit=1;
+ static void Details(Transform car){
+ if(!sedan&&!compact&&!rally)return;
+ string folder=root;
+ Material Surface(string key,Material original){
+ var file=folder+"/Model/"+id+"_"+key+".mat";
+ var m=AssetDatabase.LoadAssetAtPath<Material>(file);
+ if(m)return m;
+ m=new Material(original){name=id+"_"+key};
+ if(key=="davlumbaz")m.SetColor("_BaseColor",new Color(.10f,.10f,.11f));
+ if(key.Contains("sinyal")||key=="isik_geri"){
+ m.SetTexture("_BaseMap",null);m.SetTexture("_MainTex",null);
+ m.SetColor("_BaseColor",new Color(.53f,.46f,.39f));
+ }
+ if(rally&&(key=="isik_park"||key=="isik_stop"))m.SetColor("_BaseColor",new Color(.82f,.08f,.06f));
+ AssetDatabase.CreateAsset(m,file);return m;
+ }
+ foreach(var r in car.GetComponentsInChildren<MeshRenderer>()){
+ var n=r.name.Replace("LOD30000_","").Replace("LOD12000_","");
+ var mesh=r.GetComponent<MeshFilter>().sharedMesh;
+ var v=mesh.vertices.Select(a=>r.transform.TransformPoint(a)/unit).ToArray();
+ var groups=new Dictionary<Material,List<int>>();
+ for(int j=0;j<mesh.subMeshCount;j++){
+ var mat=r.sharedMaterials[j];
+ if(rally&&mat.mainTexture && mat.mainTexture.name.Contains("tirea")){mat.SetColor("_BaseColor",new Color(.19f,.19f,.20f));mat.SetFloat("_Smoothness",.13f);EditorUtility.SetDirty(mat);}
+ var tri=mesh.GetTriangles(j);
+ for(int i=0;i<tri.Length;i+=3){
+ var p=(v[tri[i]]+v[tri[i+1]]+v[tri[i+2]])/3;
+ float x=Mathf.Abs(p.x),y=p.y,z=p.z;
+ string key=null;
+ string sig="isik_sinyal_yon_"+(p.x<0?"sol":"sag");
+ string rear=x<(compact?.576f:.48f)?"isik_geri":x>(sedan?.74f:.69f)?sig:y>(sedan?.855f:.73f)?"isik_park":"isik_stop";
+ if(compact&&n=="lights"&&mat.name.Contains("_mat_")&&tri.Length>300)key=z>0?(x>.69f?sig:"isik_far"):rear;
+ if(sedan){
+ if(n=="far")key=x>.745f?sig:"isik_far";
+ if(n=="fren")key="isik_stop";
+ if(n=="bagaj_ek.001"&&x<.465f)key="isik_geri";
+ }
+ if(rally&&n=="govde"&&mat.mainTexture && mat.mainTexture.name.Contains("lights_lod0"))key=z>0?(x>.666f?sig:"isik_far"):rear;
+ var dst=key==null?mat:Surface(key,mat);
+ if(rally&&n=="govde"&&mat.name.EndsWith("_ortak_atlas")){float rad=new Vector2(Mathf.Abs(z)-1.265f,y-.31f).magnitude;if(x>.55f&&rad<.42f&&rad>.24f)dst=Surface("davlumbaz",mat);}
+ if(!groups.TryGetValue(dst,out var list))groups.Add(dst,list=new List<int>());
+ list.Add(tri[i]);list.Add(tri[i+1]);list.Add(tri[i+2]);
+ }}
+ if(groups.Count==0)continue;
+ mesh.subMeshCount=groups.Count;int q=0;foreach(var g in groups.Values)mesh.SetTriangles(g,q++,false);
+ r.sharedMaterials=groups.Keys.ToArray();EditorUtility.SetDirty(mesh);
+ }
+ }
+ static Vector3 Cushion(Transform car,Vector3 hip){
+ var samples=new List<float>();
+ foreach(var mf in car.GetComponentsInChildren<MeshFilter>()){
+ if(!mf.name.StartsWith("ic")&&!mf.name.StartsWith("doseme")&&!mf.name.StartsWith("koltuk"))continue;
+ var a=mf.sharedMesh.vertices.Select(v=>mf.transform.TransformPoint(v)).ToArray();var ix=mf.sharedMesh.triangles;
+ for(int j=0;j<ix.Length;j+=3){
+ var v=a[ix[j]];var u=a[ix[j+1]]-v;var w=a[ix[j+2]]-v;
+ var n=Vector3.Cross(u,w).normalized;if(Math.Abs(n.y)<.68f)continue;
+ for(int x=-1;x<=1;x++)for(int z=0;z<4;z++){
+ var d=hip+new Vector3(x*.06f,0,z*.05f)-v;
+ float t=(d.x*w.z-d.z*w.x)/(u.x*w.z-u.z*w.x),q=(u.x*d.z-u.z*d.x)/(u.x*w.z-u.z*w.x);
+ float y=v.y+u.y*t+w.y*q;
+ if(t>=0&&q>=0&&q+t<=1&&y>hip.y-.22f&&y<hip.y+.075f)samples.Add(y);
+ }}}
+ samples.Sort();
+ if(samples.Count>=3)hip.y=Mathf.Clamp(samples[samples.Count/2]+.085f,hip.y-.12f,hip.y+.08f);
+ log.Add("Minder "+samples.Count+" ölçüm "+hip.ToString("F3"));
+ return hip;
+ }
+ static void Finish50(Transform car,string folder,string id,bool compact,bool sedan,bool rally,float unit){
+  var hip=car.GetComponentsInChildren<Transform>().First(a=>a.name=="surucu_otur").position;
+  var levels=car.GetComponent<LODGroup>().GetLODs();
+  var heights=new List<float>();
+  foreach(var r in levels[0].renderers){
+   foreach(var v in r.GetComponent<MeshFilter>().sharedMesh.vertices){
+    var p=r.transform.TransformPoint(v);
+    if(Mathf.Abs(p.x-hip.x)<.27f && Mathf.Abs(p.z-hip.z+.14f)<.33f && p.y>hip.y+.66f && p.y<hip.y+1.45f)heights.Add(p.y);
+   }
+  }
+  float ceiling=sedan?1.365f*unit:compact?1.285f*unit:rally?1.315f*unit:0;
+  if(heights.Count>=4){
+   heights.Sort();float measured=heights[heights.Count*4/5]-.035f;
+   ceiling=ceiling==0?measured:Mathf.Min(ceiling,measured);
+  }
+  if(ceiling>hip.y+.60f){
+   var marker=new GameObject("kabin_tavan").transform;
+   marker.SetParent(car,false);marker.position=new Vector3(hip.x,ceiling,hip.z);
+   Debug.Log("Kabin "+id+" "+ceiling);
+  }
+  if(!compact&&!sedan&&!rally)return;
+  Material neutral=null;
+  foreach(var lod in levels)foreach(var r in lod.renderers){
+   var n=r.name.Replace("LOD30000_","").Replace("LOD12000_","");
+   if(n!="bagaj"&&n!="govde"&&n!="tampon_on")continue;
+   var mesh=r.GetComponent<MeshFilter>().sharedMesh;
+   var v=mesh.vertices.Select(x=>r.transform.TransformPoint(x)/unit).ToArray();
+   var ms=r.sharedMaterials.ToList();var cover=new List<int>();
+   for(int j=0;j<ms.Count;j++){
+    var a=mesh.GetTriangles(j);var keep=new List<int>();
+    for(int k=0;k<a.Length;k+=3){
+     Vector3 p=(v[a[k]]+v[a[k+1]]+v[a[k+2]])/3;
+     float x=Mathf.Abs(p.x);
+     bool mark=compact&&n=="bagaj"&&p.z< -1.86f&&((Mathf.Pow(p.x/.053f,2)+Mathf.Pow((p.y-.731f)/.057f,2)<1f)||(x>.32f&&x<.57f&&p.y>.539f&&p.y<.652f&&!ms[j].name.Contains("boya")))
+       ||sedan&&((n=="bagaj"&&p.z< -2.36f&&x<.058f&&Mathf.Abs(p.y-.855f)<.055f)||(n=="govde"&&p.z>2.21f&&x<.079f&&Mathf.Abs(p.y-.617f)<.079f))
+       ||rally&&n=="tampon_on"&&x<.047f&&p.z>2.104f&&Mathf.Abs(p.y-.648f)<.035f;
+     var dest=mark&&(v[a[k]]-v[a[k+1]]).sqrMagnitude<.016f?cover:keep;
+     dest.Add(a[k]);dest.Add(a[k+1]);dest.Add(a[k+2]);
+    }
+    if(keep.Count!=a.Length)mesh.SetTriangles(keep,j,false);
+   }
+   if(cover.Count==0)continue;
+   if(!neutral){
+    neutral=new Material(Shader.Find("Universal Render Pipeline/Lit")){name=id+"_sade"};
+    neutral.SetColor("_BaseColor",new Color(.10f,.115f,.13f));neutral.SetFloat("_Smoothness",.08f);
+    AssetDatabase.CreateAsset(neutral,folder+"/"+neutral.name+".mat");
+   }
+   mesh.subMeshCount++;mesh.SetTriangles(cover,ms.Count,false);ms.Add(neutral);
+   r.sharedMaterials=ms.ToArray();EditorUtility.SetDirty(mesh);
+  }
+ }
+ static void Connect(Transform t,Bounds body,Vector3 hip,Transform steering){
+  void Put(string key,Vector3 pos){if(!Find(t,key))Point(t,key,pos);}
+  var f=Find(t,"teker_sol_on");var b=Find(t,"teker_sol_arka");
+  var length=f.position.z-b.position.z;float width=Mathf.Abs(f.position.x);
+  var h=Find(t,"surucu_otur");
+  if(!Find(t,"ped_frontseat")&&steering){
+   hip=steering.position+new Vector3(0,-.36f,-.45f);hip.y=Mathf.Max(hip.y,.4f);h.position=hip;
+  }
+  sedan=Find(t,"farglass")&&Find(t,"fren")&&Find(t,"far");
+  compact=Find(t,"lights_glass")&&Find(t,"lights")&&Find(t,"stop");
+  rally=t.GetComponentsInChildren<Renderer>().Any(r=>r.sharedMaterials.Any(m=>m.mainTexture&&m.mainTexture.name.Contains("tirea")));
+  unit=length/(sedan?2.787f:compact?2.497f:rally?2.53f:length);
+  if(sedan||compact||rally){
+   hip=(sedan?new Vector3(-.35f,.515f,.005f):compact?new Vector3(-.34f,.51f,-.085f):new Vector3(-.324f,.46f,-.105f))*unit;
+   var paint=AssetDatabase.LoadAssetAtPath<Material>(data+"/"+id+"_boya_duz.mat");
+   if(paint&& !rally){paint.SetColor("_BaseColor",sedan?new Color(.88f,.89f,.91f):new Color(.68f,.09f,.08f));paint.SetFloat("_Smoothness",.62f);EditorUtility.SetDirty(paint);}
+  }
+  hip=Cushion(t,hip);h.position=hip;
+  Details(t);
+  var rear=hip-Vector3.forward*Mathf.Clamp(length*.32f,.64f,1.14f);
+  rear=Cushion(t,rear);
+  var opp=new Vector3(-hip.x,hip.y,hip.z);
+  Put("yolcu_sag_on",opp);
+  if(compact||rally||Find(t,"kapi_sol_arka")||Find(t,"ped_backseat")){
+   Put("yolcu_sol_arka",rear);Put("yolcu_sag_arka",new Vector3(-rear.x,rear.y,rear.z));
+  }
+  Put("binme_sol_on",new Vector3(-width-.62f,0,hip.z+.22f));
+  Put("vites_topuz",new Vector3(0,hip.y+.16f,hip.z+.31f));
+  var feet=hip+new Vector3(0,-.28f,.76f);
+  Put("ayak_gaz",feet+Vector3.right*.14f);Put("ayak_fren",feet);
+  Put("ayak_debriyaj",feet-Vector3.right*.14f);Put("ayak_taban",feet-new Vector3(.21f,.035f,.15f));
+  foreach(string side in new[]{"sol","sag"}){
+   int sign=side=="sol"?-1:1;
+   Put("far_"+side,new Vector3(sign*width*.81f,f.position.y*1.93f,body.max.z));
+   Put("mod_ayna_"+side,new Vector3(sign*(width+.21f),hip.y+.47f,hip.z+.58f));
+   foreach(string axle in new[]{"on","arka"}){
+    var wheel=Find(t,"teker_"+side+"_"+axle);Check(wheel,"Teker • "+side+" "+axle);
+    var node=Find(wheel,wheel.name+"_don")??wheel;
+    Point(node,"mod_jant_"+side+"_"+axle,node.position);
+   }
+  }
+  Put("egzoz",new Vector3(width*.58f,.29f,body.min.z));var ex=Find(t,"egzoz");
+  if(!Find(t,"mod_egzoz"))Point(ex,"mod_egzoz",ex.position);
+  foreach(string k in new[]{"surucu_otur","el_sol","el_sag","vites_topuz","ayak_gaz","egzoz","yolcu_sol_arka","pedal_gaz","ibre_hiz","ibre_devir","alan_plaka_on","alan_logo_on"}){
+   var a=Find(t,k);log.Add(k+(a?" • "+a.position:" • bulunamadı"));
+  }
+  log.Add("Koltuk, ayak ve vites hedefleri tahmini. Hareketli ibre ve pedal için ayrı geometri gerekir.");
+  var levels=new List<Renderer[]>();SplitSignals(t);levels.Add(t.GetComponentsInChildren<Renderer>());
+  foreach(string name in new[]{"30000","12000"}){
+   string file="Assets/Input/"+name+"/arac.fbx";if(!File.Exists(file))continue;
+   var mi=(ModelImporter)AssetImporter.GetAtPath(file);mi.isReadable=true;mi.importAnimation=false;mi.importNormals=ModelImporterNormals.Import;mi.SaveAndReimport();
+   var src=Object.Instantiate(AssetDatabase.LoadAssetAtPath<GameObject>(file)).transform;
+   if(Find(src,"teker_sol_on").position.z<Find(src,"teker_sol_arka").position.z)src.rotation=Quaternion.Euler(0,180,0)*src.rotation;
+   var temp=new GameObject("temp").transform;
+   level=name;shared49=File.Exists("Assets/Input/"+name+"/ortak49.txt");reused49=0;
+   foreach(Transform child in src)Node(child,temp);Details(temp);
+   log.Add("LOD "+name+" • Ortak malzeme "+reused49+" / "+reference49.Count);
+   var renderers=temp.GetComponentsInChildren<MeshRenderer>();
+   foreach(var r in renderers.OrderByDescending(x=>x.transform.GetComponentsInParent<Transform>().Length)){
+    var tr=r.transform;var host=Find(t,tr.name)??t;
+    var n=Point(host,"LOD"+name+"_"+tr.name,tr.position);
+    n.gameObject.AddComponent<MeshFilter>().sharedMesh=r.GetComponent<MeshFilter>().sharedMesh;
+    n.gameObject.AddComponent<MeshRenderer>().sharedMaterials=r.sharedMaterials;
+   }
+   Object.DestroyImmediate(src.gameObject);Object.DestroyImmediate(temp.gameObject);
+   var next=t.GetComponentsInChildren<Renderer>().Where(x=>x.name.StartsWith("LOD"+name+"_")).ToArray();
+   foreach(var r in next)SplitSignals(r.transform);
+   levels.Add(next.SelectMany(x=>x.GetComponentsInChildren<Renderer>()).ToArray());
+  }
+  var lod=t.gameObject.AddComponent<LODGroup>();
+  lod.SetLODs(levels.Select((rs,i)=>new LOD(i==levels.Count-1?.008f:i==0?.32f:.135f,rs)).ToArray());lod.RecalculateBounds();
+  foreach(var rs in levels)log.Add("LOD • "+rs.Sum(x=>x.GetComponent<MeshFilter>().sharedMesh.triangles.Length/3)+" üçgen");
+  foreach(var k in new[]{"far","sinyal","geri","park","stop"})log.Add("Işık "+k+(levels[0].Any(x=>x.sharedMaterials.Any(m=>m.name.StartsWith(id+"_isik_"+k)))?" • eşleşti":" • yüzey bulunamadı"));
+  foreach(int side in new[]{-1,1})log.Add("Sinyal "+(side<0?"sol":"sağ")+(levels[0].Any(x=>x.name.StartsWith("sinyal_")&&side*x.bounds.center.x>.1f)?" • bağlı":" • kontrol et"));
+ }
+ static string level="";
+ static int index;
+ static void Node(Transform src,Transform parent){
+  var t=Point(parent,src.name=="exhaust"?"egzoz":src.name,src.position);
+  var mf=src.GetComponent<MeshFilter>();
+  if(mf&&mf.sharedMesh){
+   Mesh mesh=Object.Instantiate(mf.sharedMesh);
+   var tr=t.worldToLocalMatrix*src.localToWorldMatrix;
+   mesh.vertices=mesh.vertices.Select(v=>tr.MultiplyPoint3x4(v)).ToArray();
+   mesh.normals=mesh.normals.Select(v=>tr.inverse.transpose.MultiplyVector(v).normalized).ToArray();
+   if(mesh.uv.Length>0)mesh.RecalculateTangents();
+   mesh.RecalculateBounds();mesh.name=t.name;
+   AssetDatabase.CreateAsset(mesh,data+"/m"+index+++".asset");
+   t.gameObject.AddComponent<MeshFilter>().sharedMesh=mesh;
+   var srcMats=mf.GetComponent<MeshRenderer>().sharedMaterials;
+   var mapped=srcMats.Select(Surface).ToArray();
+   for(int j=0;j<mapped.Length;j++){
+    string key=srcMats[j].name.ToLowerInvariant();
+    if(key!="lights"&&!key.StartsWith("vehiclelights"))continue;
+    var vertices=mesh.vertices;var faces=mesh.GetTriangles(j);
+    if(faces.Length==0||!faces.All(v=>t.TransformPoint(vertices[v]).z<-.65f))continue;
+    var kind=t.name.StartsWith("stop")?"stop":"park";
+    var mark=id+"_isik_"+kind+"_arka";
+    var lit=AssetDatabase.LoadAssetAtPath<Material>(data+"/"+mark+".mat");
+    if(!lit){lit=new Material(mapped[j]){name=mark};AssetDatabase.CreateAsset(lit,data+"/"+mark+".mat");log.Add("Tahmini arka lamba • "+kind+" • "+t.name);}
+    mapped[j]=lit;
+   }
+   t.gameObject.AddComponent<MeshRenderer>().sharedMaterials=mapped;
+   for(int i=0;i<Math.Min(mesh.subMeshCount,srcMats.Length);i++){
+    var key=srcMats[i].name.ToLowerInvariant();
+    if(!key.StartsWith("plaka_")&&!key.StartsWith("logo_"))continue;
+    var ix=mesh.GetTriangles(i);if(ix.Length<3)continue;
+    var vv=mesh.vertices;var box=new Bounds(vv[ix[0]],Vector3.zero);
+    foreach(int j in ix)box.Encapsulate(vv[j]);
+    Vector3 normal=Vector3.zero;
+    for(int j=0;j<ix.Length;j+=3)normal+=Vector3.Cross(vv[ix[j+1]]-vv[ix[j]],vv[ix[j+2]]-vv[ix[j]]);
+    if(key=="plaka_on") normal=Vector3.forward;
+    if(key=="plaka_arka") normal=Vector3.back;
+    if(normal.sqrMagnitude<1e-12f)continue;
+    var n=normal.normalized;var up=Mathf.Abs(n.y)>.95f?Vector3.forward:Vector3.up;
+    var anchor=Point(t,"alan_"+key,t.TransformPoint(box.center+n*.001f));
+    anchor.localRotation=Quaternion.LookRotation(n,up);
+   }
+  }
+  foreach(Transform child in src)Node(child,t);
+ }
+ public static void Run(){
+  if(string.IsNullOrEmpty(output))throw new Exception("HC_OUT");
+  Directory.CreateDirectory(output);Directory.CreateDirectory(data+"/Textures");Directory.CreateDirectory(Path.GetDirectoryName(path));AssetDatabase.Refresh();
+  var mi=(ModelImporter)AssetImporter.GetAtPath("Assets/Input/arac.fbx");
+  mi.isReadable=true;mi.importAnimation=false;mi.importCameras=false;mi.importLights=false;mi.importNormals=ModelImporterNormals.Import;mi.SaveAndReimport();
+  var source=Object.Instantiate(AssetDatabase.LoadAssetAtPath<GameObject>(mi.assetPath)).transform;
+  var front=Find(source,"teker_sol_on");var rear=Find(source,"teker_sol_arka");
+  if(!front||!rear)throw new Exception("Eksik teker");
+  if(front.position.z<rear.position.z)source.rotation=Quaternion.Euler(0,180,0)*source.rotation;
+  Paint49(source);
+  var car=new GameObject(id);var t=car.transform;
+  foreach(Transform child in source)Node(child,t);
+  Object.DestroyImmediate(source.gameObject);
+  var lid=Find(t,"bagaj_yan")??Find(t,"bagaj_sag");
+  if(lid&&!Find(t,"mod_spoyler"))Point(lid,"mod_spoyler",lid.position);
+  Check(Find(t,"govde")&&Find(t,"kapi_sol_on"),"Gövde ve sürücü kapısı");
+  var seat=Find(t,"ped_frontseat");var steering=Find(t,"direksiyon");
+  Vector3 hip=seat?seat.position:new Vector3(-.37f,.56f,-.05f);
+  hip.x=steering?steering.position.x:-Mathf.Abs(hip.x);
+  if(!Find(t,"surucu_otur"))Point(t,"surucu_otur",hip);
+  if(steering){
+   float r=Mathf.Clamp(steering.GetComponent<MeshFilter>()?.sharedMesh.bounds.extents.x??.17f,.12f,.22f);
+   Point(steering,"el_sol",steering.position-Vector3.right*r);
+   Point(steering,"el_sag",steering.position+Vector3.right*r);
+  }
+  var body=Find(t,"govde").GetComponentInChildren<Renderer>().bounds;
+  if(!Find(t,"mod_spoyler"))Point(Find(t,"bagaj")??t,"mod_spoyler",Find(t,"bagaj")?Find(t,"bagaj").position:new Vector3(0,body.max.y*.7f,body.min.z));
+  var ex=Find(t,"egzoz");if(ex&&!Find(t,"mod_egzoz"))Point(ex,"mod_egzoz",ex.position);
+  Connect(t,body,hip,steering);Finish50(t,data,id,compact,sedan,rally,unit);
+  PrefabUtility.SaveAsPrefabAsset(car,path,out bool ok);Check(ok,"Prefab oluşturuldu");
+  Object.DestroyImmediate(car);AssetDatabase.SaveAssets();AssetDatabase.Refresh();
+  var loaded=Resources.Load<GameObject>("Araba/"+id);Check(loaded,"Resources/Araba/"+id);
+  Transform f=Find(loaded.transform,"teker_sol_on"),b=Find(loaded.transform,"teker_sol_arka");
+  Check(f.localPosition.x<0&&f.localPosition.z>b.localPosition.z&&Find(loaded.transform,"teker_sag_on").localPosition.x>0,"Sol/sağ, +Z ileri");
+  Check(loaded.GetComponentsInChildren<Renderer>().All(r=>r.sharedMaterials.All(m=>m&&m.shader.name=="Universal Render Pipeline/Lit")),"URP Lit");
+  if(File.Exists("Assets/Input/"+(level==""?"":level+"/")+"Textures/V4_Panel_Normal.png"))
+   Check(loaded.GetComponentsInChildren<Renderer>().SelectMany(x=>x.sharedMaterials).Any(m=>m.IsKeywordEnabled("_NORMALMAP")&&m.GetTexture("_BumpMap")),"Prefab normal haritası bağlı");
+  var allMats=loaded.GetComponentsInChildren<Renderer>().SelectMany(q=>q.sharedMaterials).ToArray();
+  foreach(var m in allMats.Distinct().Where(m=>m.name.StartsWith(id+"_plaka_")||m.name.StartsWith(id+"_logo_"))){
+   Check(m.GetTexture("_BaseMap")==null && m.GetColor("_BaseColor")==Color.white,"Yazısız beyaz yüzey • "+m.name);
+   if(m.name.StartsWith(id+"_plaka_")&&!char.IsDigit(m.name.Last()))Check(Find(loaded.transform,"alan_"+m.name.Substring(id.Length+1)),"Plaka noktası bulundu");
+  }
+  log.Add("Malzeme yuvası "+allMats.Length);
+  Inspect49(loaded.GetComponent<LODGroup>().GetLODs());
+  int tris=loaded.GetComponent<LODGroup>().GetLODs()[0].renderers.Sum(r=>r.GetComponent<MeshFilter>().sharedMesh.triangles.Length/3);
+  log.Add("Üçgen "+tris+" • Malzeme "+mats.Values.Distinct().Count()+" • Bağlı doku "+textures.Count+" • Dingil "+(f.localPosition.z-b.localPosition.z));
+  Check(!AssetDatabase.GetDependencies(path,true).Any(x=>x.StartsWith("Assets/")&&!x.StartsWith(root+"/")),"Harici proje varlığı gerekmiyor");
+  AssetDatabase.ExportPackage(new[]{data,path},Path.Combine(output,id+"-Model.unitypackage"),ExportPackageOptions.Recurse);
+  File.WriteAllLines(Path.Combine(output,"Kontrol.txt"),log);
+  Debug.Log("HC_OK "+string.Join(" / ",log));
+ }
+}
